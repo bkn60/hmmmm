@@ -485,6 +485,9 @@ function applyPresidentialPreset(presetKey) {
   state.presCandidates = data.candidates;
   state.presTransfers = data.transfers;
   state.nextPresCandSeq = data.nextCandSeq;
+  state.presNonVoterTransfers = { [PRES_NONE_ID]: 100 };
+  state.presRunoffShares = {};
+  state.presRunoffNone = {};
   state.presMapCandId = data.candidates[0]?.id || 'cand_1';
   state.presDistMapCandId = data.candidates[0]?.id || 'cand_1';
   recomputePresidentialOnly();
@@ -538,6 +541,7 @@ function deletePresidentialCandidate(candId) {
       delete state.presTransfers[p.id][candId];
     }
   }
+  if (state.presNonVoterTransfers) delete state.presNonVoterTransfers[candId];
   if (state.presMapCandId === candId) {
     state.presMapCandId = state.presCandidates[0]?.id || null;
   }
@@ -589,69 +593,65 @@ function setPresidentialCandidateColor(candId, hexColor, finalize = false) {
   }
 }
 
-function setPresidentialTransfer(partyId, candId, val) {
-  if (!PARTY_MAP[partyId]) return;
-  if (!state.presTransfers[partyId]) state.presTransfers[partyId] = {};
-  state.presTransfers[partyId][candId] = Math.max(0, Math.min(100, Number(val) || 0));
-  recomputePresidentialOnly(`${partyId}|${candId}`);
+/** Dağıtım matrisi satırı: parti satırı ya da Katılmayanlar satırı (PRES_NONPART_ID). */
+function getPresTransferRowStore(rowId, create = true) {
+  if (rowId === PRES_NONPART_ID) {
+    if (!state.presNonVoterTransfers && create) state.presNonVoterTransfers = { [PRES_NONE_ID]: 100 };
+    return state.presNonVoterTransfers || null;
+  }
+  if (!PARTY_MAP[rowId]) return null;
+  if (!state.presTransfers[rowId] && create) state.presTransfers[rowId] = {};
+  return state.presTransfers[rowId] || null;
 }
 
-function normalizePresTransferRow(partyId) {
-  const row = state.presTransfers[partyId];
+function getPresTransferColumnIds() {
+  return state.presCandidates.map((c) => c.id).concat([PRES_NONE_ID]);
+}
+
+function setPresidentialTransfer(rowId, colId, val) {
+  const row = getPresTransferRowStore(rowId);
   if (!row) return;
+  row[colId] = Math.max(0, Math.min(100, Number(val) || 0));
+  recomputePresidentialOnly(`${rowId}|${colId}`);
+}
+
+function normalizePresTransferRowValues(rowId) {
+  const row = getPresTransferRowStore(rowId);
+  if (!row) return;
+  const cols = getPresTransferColumnIds();
   let sum = 0;
-  for (const c of state.presCandidates) {
-    sum += Math.max(0, Number(row[c.id]) || 0);
-  }
+  for (const id of cols) sum += Math.max(0, Number(row[id]) || 0);
   if (sum <= 1e-9) {
-    const directC = state.presCandidates.find((c) => c.directPartyId === partyId) || state.presCandidates[0];
-    for (const c of state.presCandidates) {
-      row[c.id] = directC && c.id === directC.id ? 100 : 0;
+    let fallbackId = PRES_NONE_ID;
+    if (rowId !== PRES_NONPART_ID) {
+      const directC = state.presCandidates.find((c) => c.directPartyId === rowId) || state.presCandidates[0];
+      fallbackId = directC ? directC.id : PRES_NONE_ID;
     }
-  } else {
-    let running = 0;
-    for (let i = 0; i < state.presCandidates.length; i++) {
-      const c = state.presCandidates[i];
-      if (i === state.presCandidates.length - 1) {
-        row[c.id] = Number(Math.max(0, 100 - running).toFixed(1));
-      } else {
-        const v = Number(((Math.max(0, Number(row[c.id]) || 0) / sum) * 100).toFixed(1));
-        row[c.id] = v;
-        running += v;
-      }
-    }
+    for (const id of cols) row[id] = id === fallbackId ? 100 : 0;
+    return;
   }
+  let running = 0;
+  cols.forEach((id, i) => {
+    if (i === cols.length - 1) {
+      row[id] = Number(Math.max(0, 100 - running).toFixed(1));
+    } else {
+      const v = Number(((Math.max(0, Number(row[id]) || 0) / sum) * 100).toFixed(1));
+      row[id] = v;
+      running += v;
+    }
+  });
+}
+
+function normalizePresTransferRow(rowId) {
+  normalizePresTransferRowValues(rowId);
   recomputePresidentialOnly();
 }
 
 function normalizeAllPresTransfers() {
-  for (const p of PARTIES) {
-    const row = state.presTransfers[p.id] || (state.presTransfers[p.id] = {});
-    let sum = 0;
-    for (const c of state.presCandidates) {
-      sum += Math.max(0, Number(row[c.id]) || 0);
-    }
-    if (sum <= 1e-9) {
-      const directC = state.presCandidates.find((c) => c.directPartyId === p.id) || state.presCandidates[0];
-      for (const c of state.presCandidates) {
-        row[c.id] = directC && c.id === directC.id ? 100 : 0;
-      }
-    } else {
-      let running = 0;
-      for (let i = 0; i < state.presCandidates.length; i++) {
-        const c = state.presCandidates[i];
-        if (i === state.presCandidates.length - 1) {
-          row[c.id] = Number(Math.max(0, 100 - running).toFixed(1));
-        } else {
-          const v = Number(((Math.max(0, Number(row[c.id]) || 0) / sum) * 100).toFixed(1));
-          row[c.id] = v;
-          running += v;
-        }
-      }
-    }
-  }
+  for (const p of PARTIES) normalizePresTransferRowValues(p.id);
+  normalizePresTransferRowValues(PRES_NONPART_ID);
   recomputePresidentialOnly();
-  showToast("Tüm parti→aday dağıtım satırları %100'e dengelendi.");
+  showToast("Tüm dağıtım satırları (Hiçbiri dahil) %100'e dengelendi.");
 }
 
 function setMainPresMapMode(mode) {
@@ -741,38 +741,71 @@ function setPresRoundView(roundNum) {
   showToast(r === 2 ? 'Haritalar ve tablolar 2. Tur görünümüne geçti.' : 'Haritalar ve tablolar 1. Tur görünümüne döndü.');
 }
 
-function setPresRunoffShare(candId, shareToFinalistA, activeInputKind = null) {
-  const presSim = state.presSim;
-  const runoff = presSim?.runoff;
+/**
+ * 2. tur satırı güncelle: kind = 'a' | 'b' | 'none' | 'slider'.
+ * A / B / Hiçbiri toplamı her zaman 100'dür. Hiçbiri değişince A:B oranı korunur;
+ * A ya da B değişince Hiçbiri sabit kalır (sığmazsa Hiçbiri azaltılır).
+ */
+function setPresRunoffRow(rowId, kind, rawValue) {
+  const runoff = state.presSim?.runoff;
   if (!runoff) return;
   const idA = runoff.finalistA.id;
   const idB = runoff.finalistB.id;
   const { pairKey, firstId } = getRunoffCanonicalPair(idA, idB);
+  const x = Math.max(0, Math.min(100, Number(rawValue) || 0));
 
-  const clampedA = Math.max(0, Math.min(100, Number(shareToFinalistA) || 0));
-  const canonicalFirstShare = idA === firstId ? clampedA : 100 - clampedA;
+  let split = getRunoffShareToFinalistA(rowId, idA, idB); // katılanların A'ya giden %'si
+  let n = getRunoffNoneShare(rowId, idA, idB);
+  let a = ((100 - n) * split) / 100;
+  let b = 100 - n - a;
+
+  if (kind === 'a') {
+    a = x;
+    if (a + n > 100) n = 100 - a;
+    b = 100 - a - n;
+  } else if (kind === 'b') {
+    b = x;
+    if (b + n > 100) n = 100 - b;
+    a = 100 - b - n;
+  } else if (kind === 'none') {
+    n = x;
+    a = ((100 - n) * split) / 100;
+    b = 100 - n - a;
+  } else if (kind === 'slider') {
+    // Kaydırıcı: katılanların B'ye giden yüzdesi
+    split = 100 - x;
+    a = ((100 - n) * split) / 100;
+    b = 100 - n - a;
+  }
+  if (a + b > 1e-9) split = (a / (a + b)) * 100;
 
   if (!state.presRunoffShares[pairKey]) state.presRunoffShares[pairKey] = {};
-  state.presRunoffShares[pairKey][candId] = canonicalFirstShare;
+  if (!state.presRunoffNone) state.presRunoffNone = {};
+  if (!state.presRunoffNone[pairKey]) state.presRunoffNone[pairKey] = {};
+  state.presRunoffShares[pairKey][rowId] = idA === firstId ? split : 100 - split;
+  state.presRunoffNone[pairKey][rowId] = n;
 
   markSimDirty();
-  syncRunoffInputsFromState(candId, activeInputKind);
+  syncRunoffInputsFromState(rowId, kind);
 }
 
 /** 2. tur dağıtım kutularını kaydedilmiş oranlarla eşitler (sonuçlara dokunmaz). */
-function syncRunoffInputsFromState(activeCandId = null, activeInputKind = null) {
+function syncRunoffInputsFromState(activeRowId = null, activeInputKind = null) {
   const presSim = state.presSim;
   if (!presSim || !presSim.runoff) return;
   const preview = computePresidentialRunoff(presSim);
   const listEl = document.getElementById('presRunoffTransfersContainer');
   if (!preview || !listEl) return;
   for (const t of preview.transfersList || []) {
+    const isActive = (k) => t.id === activeRowId && activeInputKind === k;
     const inpA = listEl.querySelector(`[data-runoff-input-a="${t.id}"]`);
     const inpB = listEl.querySelector(`[data-runoff-input-b="${t.id}"]`);
+    const inpN = listEl.querySelector(`[data-runoff-input-none="${t.id}"]`);
     const sl = listEl.querySelector(`[data-runoff-slider="${t.id}"]`);
-    if (inpA && !(t.id === activeCandId && activeInputKind === 'a')) inpA.value = Number(t.shareA.toFixed(1));
-    if (inpB && !(t.id === activeCandId && activeInputKind === 'b')) inpB.value = Number(t.shareB.toFixed(1));
-    if (sl && !(t.id === activeCandId && activeInputKind === 'slider')) sl.value = Number(t.shareB.toFixed(1));
+    if (inpA && !isActive('a')) inpA.value = Number(t.shareA.toFixed(1));
+    if (inpB && !isActive('b')) inpB.value = Number(t.shareB.toFixed(1));
+    if (inpN && !isActive('none')) inpN.value = Number(t.shareNone.toFixed(1));
+    if (sl && !isActive('slider')) sl.value = Number((100 - t.splitA).toFixed(1));
   }
 }
 
@@ -786,7 +819,7 @@ function applyPresRunoffQuickSplit(eliminatedShareToA) {
 
   const clamped = Math.max(0, Math.min(100, Number(eliminatedShareToA) || 50));
   const canonElim = idA === firstId ? clamped : 100 - clamped;
-  const store = {};
+  const store = { ...(state.presRunoffShares[pairKey] || {}) };
   for (const item of presSim.nationalRanked) {
     if (item.id === firstId) store[item.id] = 100;
     else if (item.id === idA || item.id === idB) store[item.id] = 0;
@@ -796,7 +829,7 @@ function applyPresRunoffQuickSplit(eliminatedShareToA) {
 
   markSimDirty();
   syncRunoffInputsFromState();
-  showToast(`Elenen aday oyları %${clamped} / %${100 - clamped} olarak ayarlandı.`);
+  showToast(`Elenen aday oylarının katılan kısmı %${clamped} / %${100 - clamped} olarak ayarlandı (Hiçbiri payları korunur).`);
 }
 
 function resetPresRunoffShares() {
@@ -804,9 +837,10 @@ function resetPresRunoffShares() {
   const runoff = presSim?.runoff;
   if (!runoff) return;
   delete state.presRunoffShares[runoff.pairKey];
+  if (state.presRunoffNone) delete state.presRunoffNone[runoff.pairKey];
   markSimDirty();
   syncRunoffInputsFromState();
-  showToast('2. tur oy dağıtımı varsayılana (finalistler %100, elenenler 50/50) sıfırlandı.');
+  showToast('2. tur dağıtımı varsayılana sıfırlandı (finalistler %100, elenenler 50/50, 1. tura katılmayanlar %100 Hiçbiri).');
 }
 
 function setShowProvinceDistrictPanel(visible, scrollIntoView = false) {
@@ -879,7 +913,7 @@ const SIM_STATE_KEYS = [
   'targetVotes', 'activePartyIds', 'seatSystem', 'thresholdEnabled', 'thresholdPct',
   'turnoutParty', 'turnoutNonVoters', 'alliances', 'allianceMode', 'voteGroups',
   'swingSharpRatio', 'uncertaintyNational', 'uncertaintyProvince', 'uncertaintyDistrict',
-  'ipfEnabled', 'simSeed', 'drawCount', 'presCandidates', 'presTransfers', 'presRunoffShares',
+  'ipfEnabled', 'simSeed', 'drawCount', 'presCandidates', 'presTransfers', 'presRunoffShares', 'presRunoffNone', 'presNonVoterTransfers',
 ];
 let simStateSnapshot = null; // son hesaplamadaki ayarlar
 let simRenderMode = 'live'; // 'live' | 'sim'
@@ -1557,24 +1591,28 @@ function bindAllEvents() {
     runoffListEl.addEventListener('input', (e) => {
       const sl = e.target.closest('[data-runoff-slider]');
       if (sl) {
-        const cid = sl.getAttribute('data-runoff-slider');
-        const shareB = Number(sl.value) || 0;
-        setPresRunoffShare(cid, 100 - shareB, 'slider');
+        setPresRunoffRow(sl.getAttribute('data-runoff-slider'), 'slider', sl.value);
         return;
       }
       const inpA = e.target.closest('[data-runoff-input-a]');
       if (inpA) {
-        const cid = inpA.getAttribute('data-runoff-input-a');
-        setPresRunoffShare(cid, Number(inpA.value) || 0, 'a');
+        if (inpA.value === '') return;
+        setPresRunoffRow(inpA.getAttribute('data-runoff-input-a'), 'a', inpA.value);
         return;
       }
       const inpB = e.target.closest('[data-runoff-input-b]');
       if (inpB) {
-        const cid = inpB.getAttribute('data-runoff-input-b');
-        const shareB = Math.max(0, Math.min(100, Number(inpB.value) || 0));
-        setPresRunoffShare(cid, 100 - shareB, 'b');
+        if (inpB.value === '') return;
+        setPresRunoffRow(inpB.getAttribute('data-runoff-input-b'), 'b', inpB.value);
+        return;
+      }
+      const inpN = e.target.closest('[data-runoff-input-none]');
+      if (inpN) {
+        if (inpN.value === '') return;
+        setPresRunoffRow(inpN.getAttribute('data-runoff-input-none'), 'none', inpN.value);
       }
     });
+    runoffListEl.addEventListener('change', () => syncRunoffInputsFromState());
   }
 }
 

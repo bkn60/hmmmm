@@ -373,6 +373,101 @@ function computeRawPresidentialRegion(
   return { candTotals, partyProofs };
 }
 
+/*************************************************************************
+ * HİÇBİRİ / KATILMAYANLAR KATMANI
+ * - "Hiçbiri" (PRES_NONE_ID): sandığa gitmeyen seçmen. Parti satırlarında
+ *   partisiz sahte bir aday gibi dağıtıma girer, ama adaylara oy saymaz.
+ * - Katılmayanlar: seçmen − meclis simülasyonunda oy kullanan. Ayrı bir
+ *   satırla adaylara / Hiçbiri'ne düz oranla dağıtılır (varsayılan %100 Hiçbiri).
+ * - Geçersiz oy oranı her bölgede meclis simülasyonundakiyle aynı kabul edilir:
+ *   CB oy kullanan = CB geçerli oy / (MV geçerli / MV oy kullanan).
+ *************************************************************************/
+const PRES_NONE_ID = '__none';
+const PRES_NONPART_ID = '__nonpart';
+const PRES_NONE_COLOR = '#94a3b8';
+const PRES_NONE_PSEUDO = { id: PRES_NONE_ID, name: 'Hiçbiri', color: PRES_NONE_COLOR, directPartyId: null };
+
+/** Katılmayanlar satırını (adaylar + Hiçbiri) %100'e normalize eder. */
+function getPresNonVoterShares(candidates) {
+  const raw = state.presNonVoterTransfers || {};
+  const ids = candidates.map((c) => c.id).concat([PRES_NONE_ID]);
+  const vals = {};
+  let sum = 0;
+  for (const id of ids) {
+    const v = Math.max(0, Number(raw[id]) || 0);
+    vals[id] = v;
+    sum += v;
+  }
+  const norm = {};
+  for (const id of ids) {
+    norm[id] = sum > 1e-9 ? (vals[id] / sum) * 100 : id === PRES_NONE_ID ? 100 : 0;
+  }
+  return { norm, rowSum: sum };
+}
+
+/** Bir bölgenin meclis simülasyonundaki seçmen / oy kullanan / geçerli oy bilgisi. */
+function presRegionTurnoutBase(res, fallbackVotes) {
+  const V = Math.max(0, Number(res?.votes) || Number(fallbackVotes) || 0);
+  const E0 = Math.max(0, Number(res?.electorate) || 0);
+  const tn = Number(res?.turnoutNew);
+  let U = E0 > 0 && Number.isFinite(tn) ? (E0 * tn) / 100 : V;
+  if (U < V) U = V;
+  const E = E0 > 0 ? Math.max(E0, U) : U;
+  return { V, E, U, vr: U > 1e-9 ? V / U : 1, N: Math.max(0, E - U) };
+}
+
+/**
+ * Parti kısmı yüzdeleri (MV geçerli oyunun adaylara + Hiçbiri'ne dağılımı) ile
+ * katılmayanların dağılımını birleştirip bölgenin CB oy sayılarını ve katılımını üretir.
+ */
+function composePresRegion(extPct, tb, candIds, nonVoterNorm) {
+  const counts = {};
+  let valid = 0;
+  for (const cid of candIds) {
+    const v = (tb.V * (extPct[cid] || 0)) / 100 + (tb.N * (nonVoterNorm[cid] || 0)) / 100;
+    counts[cid] = v;
+    valid += v;
+  }
+  const nonePartyVotes = (tb.V * (extPct[PRES_NONE_ID] || 0)) / 100;
+  const noneNonVoter = (tb.N * (nonVoterNorm[PRES_NONE_ID] || 0)) / 100;
+  let used = valid / (tb.vr || 1);
+  if (tb.E > 0) used = Math.min(tb.E, used);
+  const pct = {};
+  for (const cid of candIds) {
+    pct[cid] = valid > 1e-9 ? (counts[cid] / valid) * 100 : 100 / candIds.length;
+  }
+  return {
+    pct,
+    turnout: {
+      electorate: tb.E,
+      valid,
+      used,
+      invalid: Math.max(0, used - valid),
+      turnout: tb.E > 0 ? (used / tb.E) * 100 : null,
+      mvValid: tb.V,
+      mvUsed: tb.U,
+      mvTurnout: tb.E > 0 ? (tb.U / tb.E) * 100 : null,
+      nonVoterPool: tb.N,
+      nonVoterJoined: Math.max(0, tb.N - noneNonVoter),
+      nonePartyVotes,
+      noneTotal: nonePartyVotes + noneNonVoter,
+      vr: tb.vr,
+      counts,
+    },
+  };
+}
+
+function sumPresTurnouts(list) {
+  const out = { electorate: 0, valid: 0, used: 0, invalid: 0, mvValid: 0, mvUsed: 0, nonVoterPool: 0, nonVoterJoined: 0, nonePartyVotes: 0, noneTotal: 0 };
+  for (const t of list) {
+    if (!t) continue;
+    for (const k of Object.keys(out)) out[k] += Number(t[k]) || 0;
+  }
+  out.turnout = out.electorate > 0 ? (out.used / out.electorate) * 100 : null;
+  out.mvTurnout = out.electorate > 0 ? (out.mvUsed / out.electorate) * 100 : null;
+  return out;
+}
+
 function runPresidentialSimulation(sim) {
   if (!sim || !state.presCandidates || state.presCandidates.length === 0) {
     return null;
@@ -389,11 +484,13 @@ function runPresidentialSimulation(sim) {
   const candidates = state.presCandidates;
   const candIds = candidates.map((c) => c.id);
   const candById = Object.fromEntries(candidates.map((c) => [c.id, c]));
+  const extCands = candidates.concat([PRES_NONE_PSEUDO]);
+  const extIds = extCands.map((c) => c.id);
   const natParty = sim.weightedNational;
 
-  // 1) Normalize edilmiş parti -> aday dağılımları ve Direkt/Dolaylı atamalar
+  // 1) Normalize edilmiş parti -> aday (+ Hiçbiri) dağılımları ve Direkt/Dolaylı atamalar
   const { norm: normTransfers, rowSums: transferRowSums } = getNormalizedPartyTransfers(
-    candidates,
+    extCands,
     state.presTransfers,
     activeParties
   );
@@ -404,28 +501,30 @@ function runPresidentialSimulation(sim) {
     natParty,
     activeParties
   );
+  const { norm: nonVoterNorm, rowSum: nonVoterRowSum } = getPresNonVoterShares(candidates);
 
-  // 2) Ülke geneli aday hedefleri (çıkan aktif parti oylarının düz dağıtımı)
-  const nationalTargets = Object.fromEntries(candIds.map((id) => [id, 0]));
-  const nationalBreakdownByCand = Object.fromEntries(candIds.map((id) => [id, {}]));
+  // 2) Ülke geneli parti kısmı hedefleri (MV geçerli oyunun aday + Hiçbiri dağılımı)
+  const partyTargets = Object.fromEntries(extIds.map((id) => [id, 0]));
+  const nationalBreakdownByCand = Object.fromEntries(extIds.map((id) => [id, {}]));
   for (const p of activeParties) {
     const np = natParty[p.id] || 0;
-    for (const c of candidates) {
+    for (const c of extCands) {
       const contrib = np * ((normTransfers[p.id][c.id] || 0) / 100);
-      nationalTargets[c.id] += contrib;
+      partyTargets[c.id] += contrib;
       nationalBreakdownByCand[c.id][p.id] = contrib;
     }
   }
 
-  // 3) 81 İl ham CB oy dağılımları
+  // 3) 81 İl ham dağılımları (parti kısmı)
   const rawProvMatrix = {};
   const provProofs = {};
+  const provTb = {};
   for (const prov of PROVINCES) {
     const provRes = sim.provinceResults[prov.id];
     const { candTotals, partyProofs } = computeRawPresidentialRegion(
       provRes.simVotes,
       natParty,
-      candidates,
+      extCands,
       normTransfers,
       partyAssignment,
       true,
@@ -433,25 +532,38 @@ function runPresidentialSimulation(sim) {
     );
     rawProvMatrix[prov.id] = candTotals;
     provProofs[prov.id] = partyProofs;
+    provTb[prov.id] = presRegionTurnoutBase(provRes, prov.votes);
   }
 
-  // 4) 81 İl CB oylarını önceden belirlenen ülke geneli CB hedeflerine IPF (RAS) ile dengele
-  const provIpf = applyIPFMatrixForRegions(rawProvMatrix, PROVINCES, candIds, nationalTargets, null, 45, 0.001);
+  // 4) İl parti kısmını ülke geneli hedeflere IPF ile dengele (ağırlık: simülasyondaki MV geçerli oyu)
+  const provWeightList = PROVINCES.map((pr) => ({ id: pr.id, votes: provTb[pr.id].V }));
+  const provIpf = applyIPFMatrixForRegions(rawProvMatrix, provWeightList, extIds, partyTargets, null, 45, 0.001);
   const balancedProvMatrix = provIpf.result;
+
+  // Katılmayanları ekle, oy sayılarını ve katılımı üret
+  const provComp = {};
+  const natCounts = Object.fromEntries(candIds.map((id) => [id, 0]));
+  for (const prov of PROVINCES) {
+    const comp = composePresRegion(balancedProvMatrix[prov.id], provTb[prov.id], candIds, nonVoterNorm);
+    comp.rawPct = composePresRegion(rawProvMatrix[prov.id], provTb[prov.id], candIds, nonVoterNorm).pct;
+    provComp[prov.id] = comp;
+    for (const cid of candIds) natCounts[cid] += comp.turnout.counts[cid];
+  }
+  const turnoutSummary = sumPresTurnouts(PROVINCES.map((pr) => provComp[pr.id].turnout));
+  const totalValidVotes = turnoutSummary.valid;
+
+  const weightedNational = {};
+  for (const cid of candIds) {
+    weightedNational[cid] = totalValidVotes > 0 ? (natCounts[cid] / totalValidVotes) * 100 : 100 / candIds.length;
+  }
+  const nationalTargets = { ...weightedNational };
 
   const provinceResults = {};
   const provinceWinnersCount = Object.fromEntries(candIds.map((id) => [id, 0]));
-  const weightedNatCheckSums = Object.fromEntries(candIds.map((id) => [id, 0]));
-  let totalValidVotes = 0;
-
   for (const prov of PROVINCES) {
-    const finalVotes = balancedProvMatrix[prov.id];
-    const rawVotes = rawProvMatrix[prov.id];
-    totalValidVotes += prov.votes;
-    for (const cid of candIds) {
-      weightedNatCheckSums[cid] += ((finalVotes[cid] || 0) / 100) * prov.votes;
-    }
-
+    const comp = provComp[prov.id];
+    const finalVotes = comp.pct;
+    const rawVotes = comp.rawPct;
     const ranked = candidates
       .map((c) => ({
         id: c.id,
@@ -469,15 +581,12 @@ function runPresidentialSimulation(sim) {
       province: prov,
       simVotes: finalVotes,
       rawVotes,
+      partyPartVotes: balancedProvMatrix[prov.id],
+      turnout: comp.turnout,
       ranked,
       winnerId,
       partyProofs: provProofs[prov.id],
     };
-  }
-
-  const weightedNational = {};
-  for (const cid of candIds) {
-    weightedNational[cid] = totalValidVotes > 0 ? (weightedNatCheckSums[cid] / totalValidVotes) * 100 : 0;
   }
 
   const nationalRanked = candidates
@@ -486,6 +595,7 @@ function runPresidentialSimulation(sim) {
       cand: c,
       targetPct: nationalTargets[c.id] || 0,
       pct: weightedNational[c.id] || 0,
+      votes: natCounts[c.id] || 0,
       provinceWins: provinceWinnersCount[c.id] || 0,
       indirectParties: candidateIndirectParties[c.id] || [],
     }))
@@ -495,7 +605,7 @@ function runPresidentialSimulation(sim) {
   const top2 = nationalRanked[1] || null;
   const firstRoundWinner = top1 && top1.pct > 50.0 ? top1 : null;
 
-  // 5) 973 İlçe CB hesaplaması + İl CB sonucuna IPF ile dengeleme
+  // 5) 973 İlçe: parti kısmı il sonucuna IPF ile dengelenir, katılmayanlar sonra eklenir
   const districtResultsByProv = {};
   const nationalDistWinners = Object.fromEntries(candIds.map((id) => [id, 0]));
   let totalDistrictsCount = 0;
@@ -504,20 +614,26 @@ function runPresidentialSimulation(sim) {
     for (const provKey of Object.keys(sim.districtDemos)) {
       const pid = Number(provKey);
       const dSim = sim.districtDemos[pid];
+      const provExt = balancedProvMatrix[pid];
       const provPresVotes = provinceResults[pid]?.simVotes;
-      if (!dSim || !provPresVotes) continue;
+      if (!dSim || !provExt || !provPresVotes) continue;
 
       const districts = dSim.districts || [];
       const isUniformFastPath = Boolean(dSim.isPlaceholder) && (dSim.districtUncertainty || 0) === 0;
       let balancedDistMatrix = {};
-      let rawDistMatrix = {};
+      const rawDistMatrix = {};
+      const distTb = {};
       let ipfIterations = 0;
       let ipfMaxErrPct = 0;
 
+      for (const dist of districts) {
+        distTb[dist.id] = presRegionTurnoutBase(dSim.districtResults?.[dist.id], dist.votes);
+      }
+
       if (isUniformFastPath) {
         for (const dist of districts) {
-          rawDistMatrix[dist.id] = { ...provPresVotes };
-          balancedDistMatrix[dist.id] = { ...provPresVotes };
+          rawDistMatrix[dist.id] = { ...provExt };
+          balancedDistMatrix[dist.id] = { ...provExt };
         }
       } else {
         for (const dist of districts) {
@@ -525,7 +641,7 @@ function runPresidentialSimulation(sim) {
           const { candTotals } = computeRawPresidentialRegion(
             dRes.simVotes,
             natParty,
-            candidates,
+            extCands,
             normTransfers,
             partyAssignment,
             false,
@@ -533,7 +649,8 @@ function runPresidentialSimulation(sim) {
           );
           rawDistMatrix[dist.id] = candTotals;
         }
-        const dIpf = applyIPFMatrixForRegions(rawDistMatrix, districts, candIds, provPresVotes, null, 35, 0.002);
+        const distWeightList = districts.map((d) => ({ id: d.id, votes: distTb[d.id].V }));
+        const dIpf = applyIPFMatrixForRegions(rawDistMatrix, distWeightList, extIds, provExt, null, 35, 0.002);
         balancedDistMatrix = dIpf.result;
         ipfIterations = dIpf.iterations;
         ipfMaxErrPct = dIpf.maxErrPct;
@@ -541,16 +658,15 @@ function runPresidentialSimulation(sim) {
 
       const distResults = {};
       const distWinnersCount = Object.fromEntries(candIds.map((id) => [id, 0]));
-      const weightedProvSums = Object.fromEntries(candIds.map((id) => [id, 0]));
-      let provDistVotesTotal = 0;
+      const provCountSums = Object.fromEntries(candIds.map((id) => [id, 0]));
+      const distTurnouts = [];
 
       for (const dist of districts) {
-        const finalD = balancedDistMatrix[dist.id];
-        const rawD = rawDistMatrix[dist.id];
-        provDistVotesTotal += dist.votes;
-        for (const cid of candIds) {
-          weightedProvSums[cid] += ((finalD[cid] || 0) / 100) * dist.votes;
-        }
+        const comp = composePresRegion(balancedDistMatrix[dist.id], distTb[dist.id], candIds, nonVoterNorm);
+        const rawD = composePresRegion(rawDistMatrix[dist.id], distTb[dist.id], candIds, nonVoterNorm).pct;
+        const finalD = comp.pct;
+        distTurnouts.push(comp.turnout);
+        for (const cid of candIds) provCountSums[cid] += comp.turnout.counts[cid];
 
         const ranked = candidates
           .map((c) => ({
@@ -571,15 +687,17 @@ function runPresidentialSimulation(sim) {
           district: dist,
           simVotes: finalD,
           rawVotes: rawD,
+          turnout: comp.turnout,
           ranked,
           winnerId: winId,
         };
       }
 
+      const provTurnoutFromDists = sumPresTurnouts(distTurnouts);
       const weightedProvinceCheck = {};
       for (const cid of candIds) {
         weightedProvinceCheck[cid] =
-          provDistVotesTotal > 0 ? (weightedProvSums[cid] / provDistVotesTotal) * 100 : 0;
+          provTurnoutFromDists.valid > 0 ? (provCountSums[cid] / provTurnoutFromDists.valid) * 100 : 0;
       }
 
       districtResultsByProv[pid] = {
@@ -591,7 +709,7 @@ function runPresidentialSimulation(sim) {
         districts,
         districtResults: distResults,
         districtWinnersCount: distWinnersCount,
-        totalVotes: provDistVotesTotal,
+        totalVotes: provTurnoutFromDists.valid,
         weightedProvinceCheck,
         provTargetVotes: provPresVotes,
         districtUncertainty: dSim.districtUncertainty || 0,
@@ -610,6 +728,9 @@ function runPresidentialSimulation(sim) {
     candById,
     normTransfers,
     transferRowSums,
+    nonVoterNorm,
+    nonVoterRowSum,
+    partyTargets,
     partyAssignment,
     candidateIndirectParties,
     directByParty,
@@ -621,6 +742,7 @@ function runPresidentialSimulation(sim) {
     top2,
     firstRoundWinner,
     totalValidVotes,
+    turnoutSummary,
     provinceResults,
     provinceWinnersCount,
     provIpfIterations: provIpf.iterations,
@@ -640,10 +762,12 @@ function runPresidentialSimulation(sim) {
 
 
 /*************************************************************************
- * 6D. CUMHURBAŞKANLIĞI 2. TUR HESAPLAMA MOTORU (DÜZ ORANSAL DAĞITIM)
+ * 6D. CUMHURBAŞKANLIĞI 2. TUR HESAPLAMA MOTORU (OY SAYISI ÜZERİNDEN)
  * - İlk turdaki 1. ve 2. adayı kapsar (1. turda %50 geçilse dahi hesaplanır)
- * - Parti oylarını değil, ilk turdaki aday oylarını düz oransal olarak
- *   ilk iki adaya dağıtır (Ülke, 81 İl ve 973 İlçe bazında)
+ * - Her 1. tur adayının seçmeni ve 1. tura katılmayanlar (sandığa gitmeyen
+ *   seçmen + 1. turda Hiçbiri diyenler) A / B / Hiçbiri olarak dağıtılır.
+ * - Satır payı iki parçada saklanır: Hiçbiri yüzdesi ve kalan oyların
+ *   finalistler arasındaki bölüşümü (kanonik ilk finaliste giden %).
  *************************************************************************/
 function getRunoffCanonicalPair(idA, idB) {
   const sorted = [String(idA), String(idB)].sort();
@@ -654,6 +778,7 @@ function getRunoffCanonicalPair(idA, idB) {
   };
 }
 
+/** Satırın (Hiçbiri hariç) katılan kısmının A finalistine giden yüzdesi. */
 function getRunoffShareToFinalistA(candId, finalistAId, finalistBId) {
   const { pairKey, firstId } = getRunoffCanonicalPair(finalistAId, finalistBId);
   const store = state.presRunoffShares?.[pairKey];
@@ -668,6 +793,16 @@ function getRunoffShareToFinalistA(candId, finalistAId, finalistBId) {
     pctToFirst = 50;
   }
   return finalistAId === firstId ? pctToFirst : 100 - pctToFirst;
+}
+
+/** Satırın 2. turda Hiçbiri (sandığa gitmeme) yüzdesi. */
+function getRunoffNoneShare(rowId, finalistAId, finalistBId) {
+  const { pairKey } = getRunoffCanonicalPair(finalistAId, finalistBId);
+  const store = state.presRunoffNone?.[pairKey];
+  if (store && store[rowId] !== undefined && Number.isFinite(Number(store[rowId]))) {
+    return Math.max(0, Math.min(100, Number(store[rowId])));
+  }
+  return rowId === PRES_NONPART_ID ? 100 : 0;
 }
 
 function computePresidentialRunoff(presSim) {
@@ -686,88 +821,116 @@ function computePresidentialRunoff(presSim) {
   const finalists = [candA, candB];
   const candIds = [idA, idB];
   const candById = { [idA]: candA, [idB]: candB };
+  const nonPartCand = { id: PRES_NONPART_ID, name: '1. Tura Katılmayanlar', color: PRES_NONE_COLOR, directPartyId: null };
 
-  // İlk turdaki her aday için 2. tura düz oransal aktarım yüzdeleri
+  // Satır payları (A / B / Hiçbiri, satırın tamamına göre %)
+  const rowIds = presSim.nationalRanked.map((it) => it.id).concat([PRES_NONPART_ID]);
   const shareToA = {};
   const shareToB = {};
-  const transfersList = [];
-  let natRawA = 0;
-  let natRawB = 0;
-
-  for (const item of presSim.nationalRanked) {
-    const cid = item.id;
-    const sA = getRunoffShareToFinalistA(cid, idA, idB);
-    const sB = 100 - sA;
-    shareToA[cid] = sA;
-    shareToB[cid] = sB;
-
-    const r1Pct = item.pct || 0;
-    const ptsToA = r1Pct * (sA / 100);
-    const ptsToB = r1Pct * (sB / 100);
-    natRawA += ptsToA;
-    natRawB += ptsToB;
-
-    transfersList.push({
-      id: cid,
-      cand: item.cand,
-      r1Pct,
-      isFinalist: cid === idA || cid === idB,
-      finalistSlot: cid === idA ? 1 : cid === idB ? 2 : 0,
-      shareA: sA,
-      shareB: sB,
-      ptsToA,
-      ptsToB,
-    });
+  const shareNone = {};
+  const splitA = {};
+  for (const rid of rowIds) {
+    const split = getRunoffShareToFinalistA(rid, idA, idB);
+    const n = getRunoffNoneShare(rid, idA, idB);
+    splitA[rid] = split;
+    shareNone[rid] = n;
+    shareToA[rid] = ((100 - n) * split) / 100;
+    shareToB[rid] = ((100 - n) * (100 - split)) / 100;
   }
 
-  const natSum = natRawA + natRawB;
-  const natA = natSum > 1e-9 ? (natRawA / natSum) * 100 : 50;
-  const natB = 100 - natA;
-  const nationalTargets = { [idA]: natA, [idB]: natB };
+  const r1CandIds = presSim.candIds || presSim.nationalRanked.map((it) => it.id);
+  const composeR2 = (t1) => {
+    if (!t1) return null;
+    const rowVotes = {};
+    let A = 0;
+    let B = 0;
+    for (const cid of r1CandIds) rowVotes[cid] = Number(t1.counts?.[cid]) || 0;
+    rowVotes[PRES_NONPART_ID] = Math.max(0, (t1.electorate || 0) - (t1.used || 0));
+    const rowPts = {};
+    for (const rid of rowIds) {
+      const v = rowVotes[rid] || 0;
+      const a = (v * shareToA[rid]) / 100;
+      const b = (v * shareToB[rid]) / 100;
+      rowPts[rid] = { votes: v, a, b, none: v - a - b };
+      A += a;
+      B += b;
+    }
+    const valid = A + B;
+    const vr = t1.vr || 1;
+    let used = valid / vr;
+    if (t1.electorate > 0) used = Math.min(t1.electorate, used);
+    const valA = valid > 1e-9 ? (A / valid) * 100 : 50;
+    return {
+      valA,
+      valB: 100 - valA,
+      rowPts,
+      turnout: {
+        electorate: t1.electorate,
+        valid,
+        used,
+        invalid: Math.max(0, used - valid),
+        turnout: t1.electorate > 0 ? (used / t1.electorate) * 100 : null,
+        mvValid: t1.mvValid,
+        mvUsed: t1.mvUsed,
+        mvTurnout: t1.mvTurnout,
+        r1Turnout: t1.turnout,
+        r1Used: t1.used,
+        r1Valid: t1.valid,
+        nonVoterPool: rowVotes[PRES_NONPART_ID],
+        nonVoterJoined: rowPts[PRES_NONPART_ID].a + rowPts[PRES_NONPART_ID].b,
+        noneTotal: Math.max(0, (t1.electorate || 0) - used - Math.max(0, used - valid)),
+        vr,
+        counts: { [idA]: A, [idB]: B },
+      },
+    };
+  };
 
-  // 81 İl 2. Tur sonuçları (düz oransal dağıtım)
+  // 81 İl 2. Tur sonuçları
   const provinceResults = {};
   const provinceWinnersCount = { [idA]: 0, [idB]: 0 };
-  let wSumA = 0;
-  let wSumB = 0;
-  let totalValidVotes = 0;
+  const provComps = {};
+  let natA = 0;
+  let natB = 0;
+  const natRowPts = Object.fromEntries(rowIds.map((rid) => [rid, { votes: 0, a: 0, b: 0, none: 0 }]));
+  for (const prov of PROVINCES) {
+    const r1Prov = presSim.provinceResults[prov.id];
+    const comp = composeR2(r1Prov?.turnout);
+    if (!comp) continue;
+    provComps[prov.id] = comp;
+    natA += comp.turnout.counts[idA];
+    natB += comp.turnout.counts[idB];
+    for (const rid of rowIds) {
+      for (const k of ['votes', 'a', 'b', 'none']) natRowPts[rid][k] += comp.rowPts[rid][k];
+    }
+  }
+  const natValid = natA + natB;
+  const natPctA = natValid > 1e-9 ? (natA / natValid) * 100 : 50;
+  const natPctB = 100 - natPctA;
+  const nationalTargets = { [idA]: natPctA, [idB]: natPctB };
+  const weightedNational = { ...nationalTargets };
 
   for (const prov of PROVINCES) {
     const r1Prov = presSim.provinceResults[prov.id];
-    if (!r1Prov) continue;
-    let rawA = 0;
-    let rawB = 0;
-    const provTransfers = [];
-    for (const item of presSim.nationalRanked) {
-      const cid = item.id;
-      const v = r1Prov.simVotes[cid] || 0;
-      const pA = v * (shareToA[cid] / 100);
-      const pB = v * (shareToB[cid] / 100);
-      rawA += pA;
-      rawB += pB;
-      provTransfers.push({
-        id: cid,
-        cand: item.cand,
-        r1Val: v,
-        shareA: shareToA[cid],
-        shareB: shareToB[cid],
-        ptsToA: pA,
-        ptsToB: pB,
-        isFinalist: cid === idA || cid === idB,
-      });
-    }
-    const pSum = rawA + rawB;
-    const valA = pSum > 1e-9 ? (rawA / pSum) * 100 : 50;
-    const valB = 100 - valA;
-    const simVotes = { [idA]: valA, [idB]: valB };
-
-    totalValidVotes += prov.votes;
-    wSumA += (valA / 100) * prov.votes;
-    wSumB += (valB / 100) * prov.votes;
+    const comp = provComps[prov.id];
+    if (!comp) continue;
+    const simVotes = { [idA]: comp.valA, [idB]: comp.valB };
+    const provTransfers = rowIds.map((rid) => ({
+      id: rid,
+      cand: rid === PRES_NONPART_ID ? nonPartCand : presSim.candById[rid],
+      r1Val: rid === PRES_NONPART_ID ? null : r1Prov.simVotes[rid] || 0,
+      r1Votes: comp.rowPts[rid].votes,
+      shareA: shareToA[rid],
+      shareB: shareToB[rid],
+      shareNone: shareNone[rid],
+      ptsToA: comp.rowPts[rid].a,
+      ptsToB: comp.rowPts[rid].b,
+      isFinalist: rid === idA || rid === idB,
+      isNonPart: rid === PRES_NONPART_ID,
+    }));
 
     const ranked = [
-      { id: idA, val: valA, rawVal: valA, natVal: natA, diffNat: valA - natA },
-      { id: idB, val: valB, rawVal: valB, natVal: natB, diffNat: valB - natB },
+      { id: idA, val: comp.valA, rawVal: comp.valA, natVal: natPctA, diffNat: comp.valA - natPctA },
+      { id: idB, val: comp.valB, rawVal: comp.valB, natVal: natPctB, diffNat: comp.valB - natPctB },
     ].sort((a, b) => b.val - a.val);
 
     const winnerId = ranked[0].id;
@@ -777,18 +940,18 @@ function computePresidentialRunoff(presSim) {
       province: prov,
       simVotes,
       rawVotes: simVotes,
+      turnout: comp.turnout,
       ranked,
       winnerId,
       runoffTransfers: provTransfers,
     };
   }
 
-  const weightedNational = {
-    [idA]: totalValidVotes > 0 ? (wSumA / totalValidVotes) * 100 : natA,
-    [idB]: totalValidVotes > 0 ? (wSumB / totalValidVotes) * 100 : natB,
-  };
+  const turnoutSummary = sumPresTurnouts(PROVINCES.map((pr) => provinceResults[pr.id]?.turnout));
+  turnoutSummary.r1Turnout = presSim.turnoutSummary?.turnout ?? null;
+  const totalValidVotes = turnoutSummary.valid;
 
-  // 973 İlçe 2. Tur sonuçları (düz oransal dağıtım)
+  // 973 İlçe 2. Tur sonuçları
   const districtDemos = {};
   const nationalDistWinners = { [idA]: 0, [idB]: 0 };
   let totalDistrictsCount = 0;
@@ -802,33 +965,20 @@ function computePresidentialRunoff(presSim) {
 
       const distResults = {};
       const distWinnersCount = { [idA]: 0, [idB]: 0 };
-      let dSumA = 0;
-      let dSumB = 0;
-      let provDistVotesTotal = 0;
+      let sumA = 0;
+      let sumB = 0;
 
       for (const dist of r1DistSim.districts || []) {
-        const r1Dist = r1DistSim.districtResults[dist.id];
-        if (!r1Dist) continue;
-        let rawA = 0;
-        let rawB = 0;
-        for (const item of presSim.nationalRanked) {
-          const cid = item.id;
-          const v = r1Dist.simVotes[cid] || 0;
-          rawA += v * (shareToA[cid] / 100);
-          rawB += v * (shareToB[cid] / 100);
-        }
-        const dSum = rawA + rawB;
-        const valA = dSum > 1e-9 ? (rawA / dSum) * 100 : 50;
-        const valB = 100 - valA;
-        const simVotes = { [idA]: valA, [idB]: valB };
-
-        provDistVotesTotal += dist.votes;
-        dSumA += (valA / 100) * dist.votes;
-        dSumB += (valB / 100) * dist.votes;
+        const r1Dist = r1DistSim.districtResults?.[dist.id];
+        const comp = composeR2(r1Dist?.turnout);
+        if (!comp) continue;
+        sumA += comp.turnout.counts[idA];
+        sumB += comp.turnout.counts[idB];
+        const simVotes = { [idA]: comp.valA, [idB]: comp.valB };
 
         const ranked = [
-          { id: idA, val: valA, rawVal: valA, provVal: provR2Votes[idA], diffProv: valA - provR2Votes[idA] },
-          { id: idB, val: valB, rawVal: valB, provVal: provR2Votes[idB], diffProv: valB - provR2Votes[idB] },
+          { id: idA, val: comp.valA, rawVal: comp.valA, provVal: provR2Votes[idA], diffProv: comp.valA - provR2Votes[idA] },
+          { id: idB, val: comp.valB, rawVal: comp.valB, provVal: provR2Votes[idB], diffProv: comp.valB - provR2Votes[idB] },
         ].sort((a, b) => b.val - a.val);
 
         const winId = ranked[0].id;
@@ -840,14 +990,16 @@ function computePresidentialRunoff(presSim) {
           district: dist,
           simVotes,
           rawVotes: simVotes,
+          turnout: comp.turnout,
           ranked,
           winnerId: winId,
         };
       }
 
+      const dTot = sumA + sumB;
       const weightedProvinceCheck = {
-        [idA]: provDistVotesTotal > 0 ? (dSumA / provDistVotesTotal) * 100 : provR2Votes[idA],
-        [idB]: provDistVotesTotal > 0 ? (dSumB / provDistVotesTotal) * 100 : provR2Votes[idB],
+        [idA]: dTot > 0 ? (sumA / dTot) * 100 : provR2Votes[idA],
+        [idB]: dTot > 0 ? (sumB / dTot) * 100 : provR2Votes[idB],
       };
 
       districtDemos[pid] = {
@@ -859,7 +1011,7 @@ function computePresidentialRunoff(presSim) {
         districts: r1DistSim.districts,
         districtResults: distResults,
         districtWinnersCount: distWinnersCount,
-        totalVotes: provDistVotesTotal,
+        totalVotes: dTot,
         weightedProvinceCheck,
         provTargetVotes: provR2Votes,
         districtUncertainty: r1DistSim.districtUncertainty || 0,
@@ -870,11 +1022,38 @@ function computePresidentialRunoff(presSim) {
     }
   }
 
+  // Ülke geneli satır listesi (2. tur dağıtım paneli)
+  const r1Valid = presSim.totalValidVotes || 0;
+  const transfersList = rowIds.map((rid) => {
+    const isNonPart = rid === PRES_NONPART_ID;
+    const item = isNonPart ? null : presSim.nationalRanked.find((it) => it.id === rid);
+    const pts = natRowPts[rid];
+    return {
+      id: rid,
+      cand: isNonPart ? nonPartCand : item.cand,
+      r1Pct: isNonPart ? null : item.pct || 0,
+      r1Votes: pts.votes,
+      isFinalist: rid === idA || rid === idB,
+      isNonPart,
+      finalistSlot: rid === idA ? 1 : rid === idB ? 2 : 0,
+      shareA: shareToA[rid],
+      shareB: shareToB[rid],
+      shareNone: shareNone[rid],
+      splitA: splitA[rid],
+      votesToA: pts.a,
+      votesToB: pts.b,
+      votesToNone: pts.none,
+      ptsToA: r1Valid > 0 ? (pts.a / r1Valid) * 100 : 0,
+      ptsToB: r1Valid > 0 ? (pts.b / r1Valid) * 100 : 0,
+    };
+  });
+
   const finalistEntryA = {
     id: idA,
     cand: candA,
     pct: weightedNational[idA],
-    targetPct: natA,
+    targetPct: natPctA,
+    votes: natA,
     r1Pct: top1.pct,
     gain: weightedNational[idA] - top1.pct,
     provinceWins: provinceWinnersCount[idA] || 0,
@@ -884,7 +1063,8 @@ function computePresidentialRunoff(presSim) {
     id: idB,
     cand: candB,
     pct: weightedNational[idB],
-    targetPct: natB,
+    targetPct: natPctB,
+    votes: natB,
     r1Pct: top2.pct,
     gain: weightedNational[idB] - top2.pct,
     provinceWins: provinceWinnersCount[idB] || 0,
@@ -910,6 +1090,7 @@ function computePresidentialRunoff(presSim) {
     candById,
     shareToA,
     shareToB,
+    shareNone,
     transfersList,
     nationalTargets,
     weightedNational,
@@ -923,6 +1104,7 @@ function computePresidentialRunoff(presSim) {
     decidedRound,
     overallWinner,
     totalValidVotes,
+    turnoutSummary,
     provinceResults,
     provinceWinnersCount,
     districtDemos,
@@ -959,11 +1141,13 @@ function attachPresidentialRegions(provinceResults, districtDemos, candidates, n
     for (const reg of regConfigs) {
       const sums = Object.fromEntries(candidates.map((c) => [c.id, 0]));
       let totalV = 0;
+      const regTurnouts = [];
       for (const did of reg.districtIds) {
         const dRes = pDist.districtResults?.[did];
         if (!dRes) continue;
-        const v = Math.max(0, Number(dRes.district?.votes) || 0);
+        const v = dRes.turnout ? Math.max(0, Number(dRes.turnout.valid) || 0) : Math.max(0, Number(dRes.district?.votes) || 0);
         totalV += v;
+        if (dRes.turnout) regTurnouts.push(dRes.turnout);
         for (const c of candidates) {
           sums[c.id] += ((dRes.simVotes[c.id] || 0) / 100) * v;
         }
@@ -993,6 +1177,7 @@ function attachPresidentialRegions(provinceResults, districtDemos, candidates, n
         votes: totalV || Math.round(prov.votes * (reg.mv / Math.max(1, prov.mv))),
         districtIds: reg.districtIds,
         simVotes,
+        turnout: regTurnouts.length ? sumPresTurnouts(regTurnouts) : null,
         ranked,
         winnerId: ranked[0]?.id || candidates[0].id,
       });

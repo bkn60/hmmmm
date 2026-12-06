@@ -20,6 +20,8 @@ const state = {
   presStudioOpen: false,      // CB aday & parti->aday dağıtım matrisi isteğe bağlı açılır/kapanır
   presRoundView: 1,           // 1 (1. Tur harita/tablo) | 2 (2. Tur harita/tablo)
   presRunoffShares: {},       // pairKey -> { [candId]: pctToCanonicalFirst }
+  presRunoffNone: {},         // pairKey -> { [rowId]: 2. turda Hiçbiri % }
+  presNonVoterTransfers: { __none: 100 }, // Katılmayanlar satırı: candId/__none -> %
   presRunoffOpen: false,      // CB 2. tur dağıtım matrisi isteğe bağlı açılır/kapanır
   presMapMode: 'winner',      // 'winner' | 'candidate'
   presMapCandId: INITIAL_PRES_DATA.candidates[0]?.id || 'cand_1',

@@ -1581,32 +1581,29 @@ function renderPresidentialRunoffPanel(activeCandId = null, activeInputKind = nu
   const listEl = document.getElementById('presRunoffTransfersContainer');
   if (!listEl) return;
 
-  // Elenen adaylar üstte, finalistler altta listelenir
+  // Elenen adaylar üstte, finalistler ortada, 1. tura katılmayanlar en altta
   const orderedTransfers = [
-    ...runoff.transfersList.filter((t) => !t.isFinalist),
+    ...runoff.transfersList.filter((t) => !t.isFinalist && !t.isNonPart),
     ...runoff.transfersList.filter((t) => t.isFinalist),
+    ...runoff.transfersList.filter((t) => t.isNonPart),
   ];
+  const ptsText = (t) => `+${formatVotesMillions(t.votesToA)} / +${formatVotesMillions(t.votesToB)}`;
 
   const structKey = `${runoff.pairKey}|${fA.id}:${fA.cand.name}:${fA.cand.color}|${fB.id}:${fB.cand.name}:${fB.cand.color}|${orderedTransfers.map((t) => `${t.id}:${t.cand.name}:${t.cand.color}`).join(',')}`;
 
   if (activeCandId && listEl.getAttribute('data-runoff-struct-key') === structKey) {
     for (const t of orderedTransfers) {
+      const isActive = (k) => t.id === activeCandId && activeInputKind === k;
       const inpA = listEl.querySelector(`[data-runoff-input-a="${t.id}"]`);
       const inpB = listEl.querySelector(`[data-runoff-input-b="${t.id}"]`);
+      const inpN = listEl.querySelector(`[data-runoff-input-none="${t.id}"]`);
       const sl = listEl.querySelector(`[data-runoff-slider="${t.id}"]`);
       const ptsEl = listEl.querySelector(`[data-runoff-pts="${t.id}"]`);
-      if (inpA && !(t.id === activeCandId && activeInputKind === 'a')) {
-        inpA.value = Number(t.shareA.toFixed(1));
-      }
-      if (inpB && !(t.id === activeCandId && activeInputKind === 'b')) {
-        inpB.value = Number(t.shareB.toFixed(1));
-      }
-      if (sl && !(t.id === activeCandId && activeInputKind === 'slider')) {
-        sl.value = Number(t.shareB.toFixed(1));
-      }
-      if (ptsEl) {
-        ptsEl.textContent = `+${t.ptsToA.toFixed(2)} / +${t.ptsToB.toFixed(2)}`;
-      }
+      if (inpA && !isActive('a')) inpA.value = Number(t.shareA.toFixed(1));
+      if (inpB && !isActive('b')) inpB.value = Number(t.shareB.toFixed(1));
+      if (inpN && !isActive('none')) inpN.value = Number(t.shareNone.toFixed(1));
+      if (sl && !isActive('slider')) sl.value = Number((100 - t.splitA).toFixed(1));
+      if (ptsEl) ptsEl.textContent = ptsText(t);
     }
     return;
   }
@@ -1615,8 +1612,8 @@ function renderPresidentialRunoffPanel(activeCandId = null, activeInputKind = nu
 
   const headerRowHtml = `
     <div class="hidden md:grid grid-cols-12 items-center gap-2 px-2.5 py-1 text-[10px] font-bold text-slate-500 uppercase">
-      <div class="col-span-4">1. Tur Adayı (Oy %)</div>
-      <div class="col-span-6 flex items-center justify-between px-1">
+      <div class="col-span-3">1. Tur Satırı</div>
+      <div class="col-span-5 flex items-center justify-between px-1">
         <span class="inline-flex items-center gap-1 text-slate-800 normal-case">
           <span class="w-2 h-2 rounded-full" style="background:${fA.cand.color}"></span>
           <span>${escapeHtml(fA.cand.name)} (%)</span>
@@ -1626,79 +1623,123 @@ function renderPresidentialRunoffPanel(activeCandId = null, activeInputKind = nu
           <span class="w-2 h-2 rounded-full" style="background:${fB.cand.color}"></span>
         </span>
       </div>
-      <div class="col-span-2 text-right">Katkı (Puan)</div>
+      <div class="col-span-2 text-center normal-case text-slate-800" title="Sandığa gitmeyecek yüzde">Hiçbiri (%)</div>
+      <div class="col-span-2 text-right">Katkı (Oy)</div>
     </div>
   `;
 
   const rowsHtml = orderedTransfers
     .map((t) => {
-      const rolePill = t.isFinalist
-        ? `<span class="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">${t.finalistSlot}. Finalist</span>`
-        : `<span class="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">Elendi</span>`;
+      const rolePill = t.isNonPart
+        ? `<span class="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 border border-slate-300" title="Sandığa gitmeyen seçmen + 1. turda Hiçbiri diyenler">Katılmadı</span>`
+        : t.isFinalist
+          ? `<span class="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">${t.finalistSlot}. Finalist</span>`
+          : `<span class="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">Elendi</span>`;
+      const sizeLbl = t.isNonPart ? `(${formatVotesMillions(t.r1Votes)})` : `(%${t.r1Pct.toFixed(2)})`;
+      const rowCls = t.isNonPart
+        ? 'border-slate-300 bg-slate-100/60'
+        : t.isFinalist
+          ? 'border-slate-200/80 bg-slate-50/50'
+          : 'border-indigo-200/80 bg-indigo-50/25';
+      const inpCls =
+        'pres-transfer-input w-14 px-1.5 py-0.5 text-right text-xs font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600';
 
       return `
-        <div class="grid grid-cols-1 md:grid-cols-12 items-center gap-2 p-2 rounded-xl border ${
-          t.isFinalist ? 'border-slate-200/80 bg-slate-50/50' : 'border-indigo-200/80 bg-indigo-50/25'
-        } tabular-nums">
-          <div class="md:col-span-4 flex items-center justify-between md:justify-start gap-1.5 min-w-0">
+        <div class="grid grid-cols-1 md:grid-cols-12 items-center gap-2 p-2 rounded-xl border ${rowCls} tabular-nums">
+          <div class="md:col-span-3 flex items-center justify-between md:justify-start gap-1.5 min-w-0">
             <div class="flex items-center gap-1.5 min-w-0">
               <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${t.cand.color}"></span>
               <span class="text-xs font-extrabold text-slate-900 truncate">${escapeHtml(t.cand.name)}</span>
-              <span class="text-[11px] font-bold text-slate-500 shrink-0">(%${t.r1Pct.toFixed(2)})</span>
+              <span class="text-[11px] font-bold text-slate-500 shrink-0">${sizeLbl}</span>
             </div>
             ${rolePill}
           </div>
 
-          <div class="md:col-span-6 flex items-center gap-2">
+          <div class="md:col-span-5 flex items-center gap-2">
             <div class="flex items-center gap-1 shrink-0">
               <span class="w-2 h-2 rounded-full md:hidden" style="background:${fA.cand.color}"></span>
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="1"
+              <input type="number" min="0" max="100" step="1"
                 data-runoff-input-a="${escapeHtml(t.id)}"
                 value="${Number(t.shareA.toFixed(1))}"
-                class="pres-transfer-input w-14 px-1.5 py-0.5 text-right text-xs font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                title="${escapeHtml(t.cand.name)} oylarından ${escapeHtml(fA.cand.name)} adayına gidecek %"
+                class="${inpCls}"
+                title="${escapeHtml(t.cand.name)} satırından ${escapeHtml(fA.cand.name)} adayına gidecek %"
               />
             </div>
-
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="1"
+            <input type="range" min="0" max="100" step="1"
               data-runoff-slider="${escapeHtml(t.id)}"
-              value="${Number(t.shareB.toFixed(1))}"
-              class="flex-1 h-1.5 bg-slate-200 rounded-lg cursor-pointer"
-              title="Sola sürükledikçe ${escapeHtml(fA.cand.name)}, sağa sürükledikçe ${escapeHtml(fB.cand.name)} payı artar"
+              value="${Number((100 - t.splitA).toFixed(1))}"
+              class="flex-1 min-w-[40px] h-1.5 bg-slate-200 rounded-lg cursor-pointer"
+              title="Oy verecek kısmın bölüşümü: sola ${escapeHtml(fA.cand.name)}, sağa ${escapeHtml(fB.cand.name)} (Hiçbiri payı değişmez)"
             />
-
             <div class="flex items-center gap-1 shrink-0">
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="1"
+              <input type="number" min="0" max="100" step="1"
                 data-runoff-input-b="${escapeHtml(t.id)}"
                 value="${Number(t.shareB.toFixed(1))}"
-                class="pres-transfer-input w-14 px-1.5 py-0.5 text-right text-xs font-bold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                title="${escapeHtml(t.cand.name)} oylarından ${escapeHtml(fB.cand.name)} adayına gidecek %"
+                class="${inpCls}"
+                title="${escapeHtml(t.cand.name)} satırından ${escapeHtml(fB.cand.name)} adayına gidecek %"
               />
               <span class="w-2 h-2 rounded-full md:hidden" style="background:${fB.cand.color}"></span>
             </div>
           </div>
 
-          <div class="md:col-span-2 text-right text-[10.5px] font-semibold text-slate-600 whitespace-nowrap" data-runoff-pts="${escapeHtml(t.id)}" title="${escapeHtml(fA.cand.name)} / ${escapeHtml(fB.cand.name)} adaylarına puan katkısı">
-            +${t.ptsToA.toFixed(2)} / +${t.ptsToB.toFixed(2)}
+          <div class="md:col-span-2 flex items-center justify-start md:justify-center gap-1">
+            <span class="text-[10px] font-bold text-slate-500 md:hidden">Hiçbiri</span>
+            <input type="number" min="0" max="100" step="1"
+              data-runoff-input-none="${escapeHtml(t.id)}"
+              value="${Number(t.shareNone.toFixed(1))}"
+              class="${inpCls} text-slate-600"
+              title="${escapeHtml(t.cand.name)} satırından sandığa gitmeyecek %"
+            />
+          </div>
+
+          <div class="md:col-span-2 text-right text-[10.5px] font-semibold text-slate-600 whitespace-nowrap" data-runoff-pts="${escapeHtml(t.id)}" title="${escapeHtml(fA.cand.name)} / ${escapeHtml(fB.cand.name)} adaylarına giden oy">
+            ${ptsText(t)}
           </div>
         </div>
       `;
     })
     .join('');
 
-  listEl.innerHTML = headerRowHtml + rowsHtml;
+  const ts2 = runoff.turnoutSummary;
+  const noteHtml = ts2
+    ? `
+      <div class="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10.5px] text-slate-600 leading-snug tabular-nums">
+        <strong class="text-slate-800">CB 2. tur katılımı: %${(ts2.turnout ?? 0).toFixed(2)}</strong>
+        <span class="text-slate-500">(1. tur: %${(ts2.r1Turnout ?? 0).toFixed(2)} · Meclis: %${(ts2.mvTurnout ?? 0).toFixed(2)})</span>
+        · Geçerli oy: ${formatVotesMillions(ts2.valid)}
+        <div class="text-[10px] text-slate-400 mt-0.5">Her satırda A + B + Hiçbiri = %100. Hiçbiri = sandığa gitmez. Kaydırıcı, oy verecek kısmın iki finalist arasındaki bölüşümünü değiştirir.</div>
+      </div>
+    `
+    : '';
+
+  listEl.innerHTML = headerRowHtml + rowsHtml + noteHtml;
+}
+
+function formatVotesMillions(v) {
+  const n = Number(v) || 0;
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} M`;
+  if (Math.abs(n) >= 1e3) return `${(n / 1e3).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} bin`;
+  return Math.round(n).toLocaleString('tr-TR');
+}
+
+function getPresMatrixColumns() {
+  return state.presCandidates.concat([PRES_NONE_PSEUDO]);
+}
+
+function getPresTransferCellValue(rowId, colId) {
+  if (rowId === PRES_NONPART_ID) {
+    const row = state.presNonVoterTransfers || {};
+    if (row[colId] === undefined) return colId === PRES_NONE_ID && Object.keys(row).length === 0 ? 100 : 0;
+    return Number(row[colId]) || 0;
+  }
+  return Number(state.presTransfers?.[rowId]?.[colId]) || 0;
+}
+
+/** Girilen (canlı) satır toplamı: adaylar + Hiçbiri. */
+function presTransferLiveRowSum(rowId) {
+  let sum = 0;
+  for (const c of getPresMatrixColumns()) sum += Math.max(0, getPresTransferCellValue(rowId, c.id));
+  return sum;
 }
 
 function renderPresidentialStudio(activeTransferKey = null) {
@@ -1825,8 +1866,10 @@ function renderPresidentialStudio(activeTransferKey = null) {
 
   if (activeTransferKey && existingColsKey === currentColsKey && matEl.querySelector('table')) {
     // Sadece satır toplamlarını, direkt/dolaylı rozetlerini ve odaklanmayan girdileri anlık güncelle
-    for (const p of activeParties) {
-      const sum = presSim.transferRowSums[p.id] || 0;
+    const fastRows = activeParties.map((p) => p.id).concat([PRES_NONPART_ID]);
+    for (const rowId of fastRows) {
+      const p = { id: rowId };
+      const sum = rowId === PRES_NONPART_ID ? presTransferLiveRowSum(rowId) : presTransferLiveRowSum(p.id);
       const sumBadge = matEl.querySelector(`[data-pres-row-sum="${p.id}"]`);
       if (sumBadge) {
         const ok = Math.abs(sum - 100) <= 0.15;
@@ -1839,20 +1882,14 @@ function renderPresidentialStudio(activeTransferKey = null) {
       if (asnCell) {
         asnCell.innerHTML = formatPartyAssignmentPill(presSim, p.id);
       }
-      for (const c of state.presCandidates) {
+      for (const c of getPresMatrixColumns()) {
         const key = `${p.id}|${c.id}`;
         if (key === activeTransferKey) continue;
         const inp = matEl.querySelector(`[data-pres-transfer="${key}"]`);
         if (inp) {
-          const val = Number(state.presTransfers?.[p.id]?.[c.id]) || 0;
-          inp.value = Number(val.toFixed(1));
+          inp.value = Number(getPresTransferCellValue(p.id, c.id).toFixed(1));
         }
       }
-    }
-    // Footer toplamlarını güncelle
-    for (const c of state.presCandidates) {
-      const fEl = matEl.querySelector(`[data-pres-col-total="${c.id}"]`);
-      if (fEl) fEl.textContent = `%${(presSim.nationalTargets[c.id] || 0).toFixed(2)}`;
     }
     return;
   }
@@ -1872,17 +1909,43 @@ function renderPresidentialStudio(activeTransferKey = null) {
         </th>
       `;
     })
-    .join('');
+    .join('') + `
+        <th class="py-2 px-2 text-center min-w-[80px] bg-slate-100/70">
+          <div class="inline-flex items-center justify-center gap-1">
+            <span class="w-2 h-2 rounded-full shrink-0" style="background:${PRES_NONE_COLOR}"></span>
+            <span class="font-extrabold text-slate-800 normal-case">Hiçbiri</span>
+          </div>
+          <div class="text-[9px] font-semibold text-slate-400 normal-case">Sandığa gitmez</div>
+        </th>
+      `;
+
+  const noneCellHtml = (rowId, rowLabel) => {
+    const val = getPresTransferCellValue(rowId, PRES_NONE_ID);
+    return `
+          <td class="py-1.5 px-1.5 text-center bg-slate-50/70">
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              data-pres-transfer="${rowId}|${PRES_NONE_ID}"
+              value="${Number(val.toFixed(1))}"
+              class="pres-transfer-input w-16 px-1.5 py-1 text-right text-xs font-bold rounded-lg border border-slate-300 bg-white text-slate-600 focus:ring-slate-900 focus:outline-none focus:ring-2 tabular-nums"
+              title="${rowLabel} içinden sandığa gitmeyecek (hiçbir adaya oy vermeyecek) yüzde"
+            />
+          </td>
+        `;
+  };
 
   const rowsHtml = activeParties.map((p) => {
     const natPct = state.sim?.weightedNational?.[p.id] || 0;
-    const sum = presSim.transferRowSums[p.id] || 0;
+    const sum = presTransferLiveRowSum(p.id);
     const sumOk = Math.abs(sum - 100) <= 0.15;
     const assign = presSim.partyAssignment[p.id];
 
     const cellsHtml = state.presCandidates
       .map((c) => {
-        const val = Number(state.presTransfers?.[p.id]?.[c.id]) || 0;
+        const val = getPresTransferCellValue(p.id, c.id);
         const isHome = assign && assign.candId === c.id;
         return `
           <td class="py-1.5 px-1.5 text-center ${isHome ? 'bg-violet-50/50' : ''}">
@@ -1918,6 +1981,7 @@ function renderPresidentialStudio(activeTransferKey = null) {
           ${formatPartyAssignmentPill(presSim, p.id)}
         </td>
         ${cellsHtml}
+        ${noneCellHtml(p.id, `${p.short} seçmeni`)}
         <td class="py-1.5 px-2 text-right whitespace-nowrap">
           <div class="inline-flex items-center gap-1">
             <span data-pres-row-sum="${p.id}" class="text-[10px] font-bold px-1.5 py-0.5 rounded border tabular-nums ${
@@ -1939,6 +2003,59 @@ function renderPresidentialStudio(activeTransferKey = null) {
     `;
   }).join('');
 
+  // Katılmayanlar satırı (seçmen − meclis simülasyonunda oy kullanan)
+  const ts = presSim.turnoutSummary || null;
+  const nvSum = presTransferLiveRowSum(PRES_NONPART_ID);
+  const nvOk = Math.abs(nvSum - 100) <= 0.15;
+  const nonPartCells = state.presCandidates
+    .map((c) => {
+      const val = getPresTransferCellValue(PRES_NONPART_ID, c.id);
+      return `
+          <td class="py-1.5 px-1.5 text-center">
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              data-pres-transfer="${PRES_NONPART_ID}|${escapeHtml(c.id)}"
+              value="${Number(val.toFixed(1))}"
+              class="pres-transfer-input w-16 px-1.5 py-1 text-right text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-800 focus:ring-slate-900 focus:outline-none focus:ring-2 tabular-nums"
+              title="Meclis seçiminde oy kullanmayan seçmenlerin ${escapeHtml(c.name)} adayına gidecek yüzdesi"
+            />
+          </td>
+        `;
+    })
+    .join('');
+  const nonPartRowHtml = `
+      <tr class="bg-slate-50/80 border-t-2 border-slate-200">
+        <td class="py-1.5 px-2.5 whitespace-nowrap">
+          <div class="flex items-center gap-1.5">
+            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${PRES_NONE_COLOR}"></span>
+            <span class="font-extrabold text-slate-900">Katılmayanlar</span>
+            <span class="text-[10px] font-semibold text-slate-400 tabular-nums">${ts ? `(${formatVotesMillions(ts.nonVoterPool)} seçmen)` : ''}</span>
+          </div>
+        </td>
+        <td class="py-1.5 px-2 whitespace-nowrap text-[10px] text-slate-500" title="Seçmen sayısından meclis simülasyonunda oy kullananlar çıkarılır; kalan kitle bu satırdaki oranlarla dağıtılır">MV'de oy kullanmayan</td>
+        ${nonPartCells}
+        ${noneCellHtml(PRES_NONPART_ID, 'Meclis seçiminde oy kullanmayanlar')}
+        <td class="py-1.5 px-2 text-right whitespace-nowrap">
+          <div class="inline-flex items-center gap-1">
+            <span data-pres-row-sum="${PRES_NONPART_ID}" class="text-[10px] font-bold px-1.5 py-0.5 rounded border tabular-nums ${
+              nvOk ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-900 border-amber-300'
+            }">%${nvSum.toFixed(0)}</span>
+            <button
+              type="button"
+              data-pres-norm-row="${PRES_NONPART_ID}"
+              class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 transition"
+              title="Bu satırı %100'e orantılı dengele"
+            >
+              100
+            </button>
+          </div>
+        </td>
+      </tr>
+    `;
+
   const footerCols = state.presCandidates
     .map(
       (c) => `
@@ -1947,7 +2064,23 @@ function renderPresidentialStudio(activeTransferKey = null) {
         </td>
       `
     )
-    .join('');
+    .join('') + `
+        <td class="py-2 px-2 text-center font-bold text-slate-600 tabular-nums bg-slate-100/60" title="Sandığa gitmeyen toplam seçmen (Hiçbiri diyen parti seçmenleri + gelmeyen katılmayanlar)">
+          ${ts ? formatVotesMillions(ts.noneTotal) : '—'}
+        </td>
+      `;
+  const turnoutNoteHtml = ts
+    ? `
+      <div class="mt-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10.5px] text-slate-600 leading-snug tabular-nums">
+        <strong class="text-slate-800">CB 1. tur katılımı: %${(ts.turnout ?? 0).toFixed(2)}</strong>
+        <span class="text-slate-500">(Meclis: %${(ts.mvTurnout ?? 0).toFixed(2)})</span>
+        · Geçerli oy: ${formatVotesMillions(ts.valid)}
+        · Hiçbiri diyen parti seçmeni: ${formatVotesMillions(ts.nonePartyVotes)}
+        · Katılmayanlardan oy veren: ${formatVotesMillions(ts.nonVoterJoined)}
+        <div class="text-[10px] text-slate-400 mt-0.5">Hiçbiri = sandığa gitmez. Geçersiz oy oranı meclis simülasyonundakiyle aynı kabul edilir. Aday yüzdeleri geçerli oylar üzerindendir.</div>
+      </div>
+    `
+    : '';
 
   matEl.innerHTML = `
     <table class="w-full text-xs text-left border-collapse tabular-nums">
@@ -1959,15 +2092,16 @@ function renderPresidentialStudio(activeTransferKey = null) {
           <th class="py-2 px-2 text-right">Toplam</th>
         </tr>
       </thead>
-      <tbody class="divide-y divide-slate-100">${rowsHtml}</tbody>
+      <tbody class="divide-y divide-slate-100">${rowsHtml}${nonPartRowHtml}</tbody>
       <tfoot class="bg-violet-50/70 border-t-2 border-violet-200 text-xs">
         <tr>
-          <td class="py-2 px-2.5 font-extrabold text-violet-950" colspan="2">Ülke Geneli CB Hedefi (Düz Dağıtım)</td>
+          <td class="py-2 px-2.5 font-extrabold text-violet-950" colspan="2">Ülke Geneli CB 1. Tur (Geçerli Oy %)</td>
           ${footerCols}
           <td class="py-2 px-2 text-right font-extrabold text-violet-950">%100.0</td>
         </tr>
       </tfoot>
     </table>
+    ${turnoutNoteHtml}
   `;
 }
 
@@ -2871,6 +3005,35 @@ function renderMilliBakiyeInspector() {
 /*************************************************************************
  * 12. HARİTA YAN SONUÇ PANELİ (İL / SEÇİM BÖLGESİ / İLÇE) & ALT KANIT PANELİ
  *************************************************************************/
+function mvTurnoutInfo(obj) {
+  if (!obj || !(obj.electorate > 0) || !Number.isFinite(Number(obj.turnoutNew))) return null;
+  return { electorate: obj.electorate, used: (obj.electorate * obj.turnoutNew) / 100, turnout: obj.turnoutNew };
+}
+
+function mvRegionTurnoutInfo(distSim, districtIds) {
+  let E = 0;
+  let U = 0;
+  for (const did of districtIds || []) {
+    const info = mvTurnoutInfo(distSim?.districtResults?.[did]);
+    if (!info) continue;
+    E += info.electorate;
+    U += info.used;
+  }
+  return E > 0 ? { electorate: E, used: U, turnout: (U / E) * 100 } : null;
+}
+
+/** Yan panelde açık görünümün (Meclis / CB 1. tur / CB 2. tur) katılımını gösterir. */
+function appendSidePanelTurnout(el, info, label) {
+  if (!el || !info || info.turnout === null || info.turnout === undefined || !Number.isFinite(Number(info.turnout))) return;
+  el.insertAdjacentHTML(
+    'beforeend',
+    `<span class="px-2 py-0.5 rounded-lg bg-sky-50 text-sky-900 border border-sky-200 font-bold tabular-nums" title="Oy kullanan / seçmen (yurt içi)">
+      ${label} katılım: %${Number(info.turnout).toFixed(2)}
+      <span class="font-semibold text-sky-700">(${formatVotesMillions(info.used)} / ${formatVotesMillions(info.electorate)})</span>
+    </span>`
+  );
+}
+
 function renderMapSideResultsPanel() {
   const sim = state.sim;
   if (!sim) return;
@@ -3010,6 +3173,7 @@ function renderMapSideResultsPanel() {
         })
         .join('');
 
+      appendSidePanelTurnout(statusRowEl, dRes.turnout, `CB ${roundLbl}`);
       footerEl.innerHTML = `
         <div class="text-slate-500 leading-snug">
           <strong>İlçe Seçimi:</strong> Şu an yalnızca <strong>${escapeHtml(dist.name)}</strong> sonuçları gösteriliyor. İl geneline dönmek için yukarıdaki düğmeyi kullanın.
@@ -3062,6 +3226,7 @@ function renderMapSideResultsPanel() {
         })
         .join('');
 
+      appendSidePanelTurnout(statusRowEl, rRes.turnout, `CB ${roundLbl}`);
       footerEl.innerHTML = `
         <div class="text-indigo-900/90 leading-snug">
           Haritada <strong>${escapeHtml(rRes.name)}</strong> ilçeleri (${rRes.districtIds.length} ilçe) vurgulanıyor.
@@ -3113,6 +3278,7 @@ function renderMapSideResultsPanel() {
       })
       .join('');
 
+    appendSidePanelTurnout(statusRowEl, pProvRes.turnout, `CB ${roundLbl}`);
     footerEl.innerHTML = `
       <div class="text-slate-500 leading-snug">
         Bir ilçenin sonucunu görmek için haritadan veya alttaki tablodan o ilçeye tıklayın.
@@ -3176,6 +3342,7 @@ function renderMapSideResultsPanel() {
       })
       .join('');
 
+    appendSidePanelTurnout(statusRowEl, mvTurnoutInfo(dRes), 'Meclis');
     footerEl.innerHTML = `
       <div class="text-slate-500 leading-snug">
         ${
@@ -3259,6 +3426,7 @@ function renderMapSideResultsPanel() {
       )
       .join('');
 
+    appendSidePanelTurnout(statusRowEl, mvRegionTurnoutInfo(distSim, rRes.districtIds), 'Meclis');
     footerEl.innerHTML = `
       <div class="flex flex-wrap gap-1">${chips}</div>
       <div class="text-[10px] text-indigo-900/80">
@@ -3336,6 +3504,7 @@ function renderMapSideResultsPanel() {
     )
     .join('');
 
+  appendSidePanelTurnout(statusRowEl, mvTurnoutInfo(res), 'Meclis');
   footerEl.innerHTML = `
     <div class="flex flex-wrap gap-1">${chips}</div>
     <div class="text-[10px] text-slate-500 leading-snug">
@@ -3429,10 +3598,10 @@ function renderPresidentialProvinceProof(pRes, presSim) {
             <span class="inline-flex items-center gap-1.5 font-bold text-slate-900 min-w-0">
               <span class="w-2 h-2 rounded-full shrink-0" style="background:${t.cand.color}"></span>
               <span class="truncate">${escapeHtml(t.cand.name)}</span>
-              <span class="text-slate-400 font-semibold">(%${t.r1Val.toFixed(1)})</span>
+              <span class="text-slate-400 font-semibold">(${t.isNonPart ? formatVotesMillions(t.r1Votes) : `%${(t.r1Val || 0).toFixed(1)}`})</span>
             </span>
-            <span class="text-slate-600 shrink-0 font-mono text-[10px]">
-              ${t.shareA.toFixed(0)}/${t.shareB.toFixed(0)}% → +${t.ptsToA.toFixed(1)} / +${t.ptsToB.toFixed(1)}
+            <span class="text-slate-600 shrink-0 font-mono text-[10px]" title="A / B / Hiçbiri yüzdeleri → finalistlere giden oy">
+              ${t.shareA.toFixed(0)}/${t.shareB.toFixed(0)}/${t.shareNone.toFixed(0)}% → +${formatVotesMillions(t.ptsToA)} / +${formatVotesMillions(t.ptsToB)}
             </span>
           </li>
         `
@@ -3442,7 +3611,7 @@ function renderPresidentialProvinceProof(pRes, presSim) {
     proofEl.innerHTML = `
       <div class="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 shadow-xs space-y-1.5">
         <div class="font-bold text-indigo-950 flex items-center justify-between gap-1">
-          <span>2. Tur Düz Oransal İl Hesabı</span>
+          <span>2. Tur İl Hesabı (Oy Sayısı)</span>
           <span class="text-[10px] font-semibold bg-white px-1.5 py-0.5 rounded border border-indigo-200">Aday → Finalist</span>
         </div>
         <p class="text-[11px] text-indigo-900/90 leading-snug tabular-nums">
@@ -3467,6 +3636,7 @@ function renderPresidentialProvinceProof(pRes, presSim) {
       const p = PARTY_MAP[pp.partyId];
       const homeC = presSim.candById[pp.homeCandId];
       const sharesHtml = presSim.candidates
+        .concat([PRES_NONE_PSEUDO])
         .filter((c) => (pp.finalShares[c.id] || 0) >= 0.05)
         .sort((a, b) => (pp.finalShares[b.id] || 0) - (pp.finalShares[a.id] || 0))
         .map(
