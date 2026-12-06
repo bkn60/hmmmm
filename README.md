@@ -37,6 +37,13 @@ Bu deneme sürümü, önceki tüm özellikleri (2023 Bazlı Kayıp-Paylaşım Sw
    - Sonucu değiştiren her ayar (parti oyları, parti ekleme/çıkarma, hazır senaryolar, baraj, seçim sistemi, ittifaklar, oy grupları, katılım, geçiş oranı, belirsizlik ve cumhurbaşkanlığı aday/dağıtım ayarları) yalnızca girişleri günceller; önceki sonuçlar ekranda kalır ve "güncel değil" uyarısı çıkar. Haritada il seçmek, harita görünümü ve tablo araması gibi görünüm işlemleri son sonuç üzerinden hemen çalışır.
    - Belirsizlik açıksa her basışta yeni bir örneklem çekilir.
 
+8. **Cumhurbaşkanlığı: Hiçbiri ve Katılmayanlar:**
+   - Parti → aday dağıtım matrisinde her partinin bir **Hiçbiri** sütunu vardır; Hiçbiri diyen seçmen sandığa gitmez (CB katılımından düşer). Satırlar adaylar + Hiçbiri toplamına göre %100'e dengelenir.
+   - Matrisin altındaki **Katılmayanlar** satırı, her il ve ilçede *seçmen − meclis simülasyonunda oy kullanan* kitleyi adaylara ve Hiçbiri'ne dağıtır (varsayılan %100 Hiçbiri; bu durumda CB katılımı meclis katılımına eşittir). Bu satır düz oranla, coğrafi katsayı olmadan dağıtılır.
+   - Geçersiz oy oranı her bölgede meclis simülasyonundakiyle aynı kabul edilir: CB oy kullanan = CB geçerli oy ÷ (MV geçerli ÷ MV oy kullanan). Aday yüzdeleri CB geçerli oyları üzerindendir; iller simülasyondaki (katılım düzeltilmiş) meclis geçerli oyuyla ağırlıklandırılır.
+   - **2. tur:** Her 1. tur adayının seçmeni ve **1. tura katılmayanlar** (sandığa gitmeyen seçmen + 1. turda Hiçbiri diyenler) A / B / Hiçbiri olarak dağıtılır (her satırda toplam %100). Hiçbiri değiştirildiğinde A:B oranı korunur; kaydırıcı yalnızca oy verecek kısmın bölüşümünü değiştirir. Varsayılan: finalistler kendi adaylarına %100, elenenler 50/50, 1. tura katılmayanlar %100 Hiçbiri.
+   - Haritada bir il, seçim bölgesi veya ilçeye tıklandığında yan panelde açık görünümün katılımı (Meclis, CB 1. tur ya da CB 2. tur) oy kullanan / seçmen sayısıyla gösterilir.
+
 ## Çalıştırma
 
 Klasör yapısını koruyarak (`index.html`, `css/style.css`, `js/*.js`) doğrudan tarayıcıda açabilir veya GitHub Pages'te ayrı bir dal/repo olarak yayınlayabilirsiniz.
